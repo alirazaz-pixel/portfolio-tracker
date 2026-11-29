@@ -2645,40 +2645,41 @@ const LEDGER = (() => {
     const gain = amount - cost; return { units, cost, gain, cgt: Math.max(0, gain) * CGT_RATE };
   }
 
-  // Smart plan: only funds in profit, never more than a fund's profit; lowest CGT per rupee first
+  // Planner.
+  // Smart = fewest funds, lowest CGT: first look for ONE fund that can pay the whole amount with the least CGT
+  // (CGT is the AMC's FIFO tax on the gain inside the units sold); only if none can, combine funds, cheapest CGT per rupee first.
+  // Proportional = spread over funds in proportion to their gains.
+  // Stock funds that are at a loss are never used (selling them would lock in the loss).
   function plan(funds, want, method) {
-    const cands = funds.filter(f => f.units > 0.0001 && f.unrealized > 1).map(f => {
-      const full = redeemCost(f, f.unrealized); return { f, cap: f.unrealized, rate: full.cgt / f.unrealized };
-    });
-    let rows = [];
-    if (method === 'prop') {
-      const tot = cands.reduce((s, c) => s + c.cap, 0); const w = Math.min(want, tot);
-      rows = cands.map(c => ({ c, amt: tot > 0 ? Math.min(c.cap, w * c.cap / tot) : 0 }));
-    } else {
-      cands.sort((a, b) => a.rate - b.rate || b.cap - a.cap);
-      let left = want; rows = cands.map(c => { const a = Math.max(0, Math.min(c.cap, left)); left -= a; return { c, amt: a }; });
-    }
-    // Top-up: profit already taxed on a conversion sits in the receiving fund as cost, so no fund shows it as gain.
-    // It is still your profit, so take the rest from money market / income funds (units at cost: little or no CGT).
-    // Stock funds are never used for the top-up (selling them now would lock in their loss).
-    let left = want - rows.reduce((s, r) => s + r.amt, 0);
-    if (left > 1) {
-      const planned = {}; rows.forEach(r => { planned[r.c.f.key] = (planned[r.c.f.key] || 0) + r.amt; });
-      const typeRank = t => (t === 'Money market' ? 0 : t === 'Income' ? 1 : 2);
-      const extra = funds.filter(f => f.units > 0.0001 && f.type !== 'Stock' && f.value - (planned[f.key] || 0) > 1)
-        .sort((a, b) => typeRank(a.type) - typeRank(b.type) || b.value - a.value);
-      for (const f of extra) {
-        if (left <= 1) break;
-        const a = Math.min(f.value - (planned[f.key] || 0), left); left -= a;
-        const row = rows.find(r => r.c.f.key === f.key);
-        if (row) { row.amt += a; row.topUp = (row.topUp || 0) + a; }
-        else rows.push({ c: { f, cap: Math.max(0, f.unrealized), rate: 0 }, amt: a, topUp: a });
+    const held = funds.filter(f => f.units > 0.0001 && f.value > 1);
+    const usable = held.filter(f => !(f.type === 'Stock' && f.unrealized < 0));
+    const typeRank = t => (t === 'Money market' ? 0 : t === 'Income' ? 1 : 2);
+    const alloc = {};
+    if (want > 0 && method === 'prop') {
+      const g = usable.filter(f => f.unrealized > 1); const tot = g.reduce((s, f) => s + f.unrealized, 0);
+      if (tot > 0) g.forEach(f => { alloc[f.key] = Math.min(f.value, want * f.unrealized / tot); });
+      let left = want - Object.values(alloc).reduce((a, b) => a + b, 0);
+      for (const f of [...usable].sort((a, b) => typeRank(a.type) - typeRank(b.type) || b.value - a.value)) {
+        if (left <= 1) break; const room = f.value - (alloc[f.key] || 0); if (room <= 1) continue; const a = Math.min(room, left); alloc[f.key] = (alloc[f.key] || 0) + a; left -= a;
+      }
+    } else if (want > 0) {
+      const single = usable.filter(f => f.value >= want).map(f => ({ f, cgt: redeemCost(f, want).cgt }))
+        .sort((a, b) => a.cgt - b.cgt || typeRank(a.f.type) - typeRank(b.f.type) || b.f.value - a.f.value)[0];
+      if (single) alloc[single.f.key] = want;
+      else {
+        let left = want;
+        for (const f of [...usable].sort((a, b) => redeemCost(a, a.value).cgt / a.value - redeemCost(b, b.value).cgt / b.value || typeRank(a.type) - typeRank(b.type))) {
+          if (left <= 1) break; const a = Math.min(f.value, left); alloc[f.key] = a; left -= a;
+        }
       }
     }
-    rows = rows.map(({ c, amt, topUp }) => { const r = redeemCost(c.f, amt); return { key: c.f.key, amc: c.f.amc, name: c.f.name, type: c.f.type, profit: c.cap, amount: Math.round(amt), cgt: Math.round(r.cgt), net: Math.round(amt - r.cgt), topUp: Math.round(topUp || 0) }; });
-    const avail = cands.reduce((s, c) => s + c.cap, 0);
-    return { rows, total: rows.reduce((s, r) => s + r.amount, 0), cgt: rows.reduce((s, r) => s + r.cgt, 0), net: rows.reduce((s, r) => s + r.net, 0), available: avail };
+    const rows = held.map(f => { const amt = alloc[f.key] || 0; const r = redeemCost(f, amt);
+      return { key: f.key, amc: f.amc, name: f.name, type: f.type, profit: Math.max(0, Math.round(f.unrealized)), loss: f.unrealized < 0 ? Math.round(f.unrealized) : 0,
+        taxed: Math.max(0, Math.round(f.carriedHeld || 0)), amount: Math.round(amt), cgt: Math.round(r.cgt), net: Math.round(amt - r.cgt), usable: usable.includes(f) }; });
+    return { rows, total: rows.reduce((s, r) => s + r.amount, 0), cgt: rows.reduce((s, r) => s + r.cgt, 0), net: rows.reduce((s, r) => s + r.net, 0),
+      available: held.reduce((s, f) => s + Math.max(0, f.unrealized), 0), taxedInside: held.reduce((s, f) => s + Math.max(0, f.carriedHeld || 0), 0) };
   }
+
 
   return { build, plan, redeemCost, fundType, xirr, CGT_RATE };
 })();
@@ -2962,21 +2963,21 @@ function r3RenderPlanner(cumProfit) {
   const want = Math.min(R3.want, avail);
   const p = LEDGER.plan(held, want, R3.method);
   const losses = held.filter(f => f.unrealized < -1).reduce((s, f) => s + f.unrealized, 0);
-  const rows = [...p.rows].sort((a, b) => b.amount - a.amount);
+  const rows = [...p.rows].sort((a, b) => b.amount - a.amount || (b.profit + b.taxed) - (a.profit + a.taxed));
   el.innerHTML = `<div class="r3-head"><div><div class="card-title" style="margin:0">Redeem profit planner</div>
-      <div class="r3-note" style="margin-top:4px">Available to withdraw (your records): <b>${r3n(avail)}</b> · gains in funds since bought (CGT due on these): <b class="up">${r3n(p.available)}</b> · losses in funds: <b class="dn">${r3s(losses)}</b></div></div>
+      <div class="r3-note" style="margin-top:4px">Available to withdraw (your records): <b>${r3n(avail)}</b> · in funds: untaxed gain <b class="up">${r3n(p.available)}</b> (CGT due) + taxed profit inside <b class="up">${r3n(p.taxedInside)}</b> (no further CGT) · losses <b class="dn">${r3s(losses)}</b></div></div>
       <div class="r3-seg">${[['smart', 'Smart (lowest CGT)'], ['prop', 'Proportional']].map(([k, l]) => `<button type="button" class="${R3.method === k ? 'on' : ''}" onclick="R3.method='${k}';r3RenderPlanner(${cumProfit})">${l}</button>`).join('')}</div></div>
     <div class="r3-amts"><span class="r3-note">I want to redeem:</span>${[10000, 20000, avail].filter((v, i, a) => v > 0 && a.indexOf(v) === i).map(v => `<button type="button" class="${v === want ? 'on' : ''}" onclick="R3.want=${v};R3.wantTyped='';r3RenderPlanner(${cumProfit})">${v === avail ? 'All available · ' : ''}${r3n(v)}</button>`).join('')}
       <input id="r3-want-input" type="text" inputmode="numeric" placeholder="Type any amount" aria-label="Amount to redeem" value="${R3.wantTyped || ''}" oninput="r3PlanTyped(this, ${cumProfit})"></div>
     ${R3.want > avail ? `<p class="r3-note dn" style="margin-bottom:8px">Capped at ${r3n(avail)} — more would come from capital.</p>` : ''}
-    <div class="table-wrap"><table class="r3-table" style="min-width:640px"><thead><tr><th>Redeem from</th><th class="l">Type</th><th>Gain in fund</th><th>Suggested amount</th><th>Est. CGT</th><th>You receive</th></tr></thead><tbody>
-      ${rows.map(r => `<tr class="${r.amount ? '' : 'muted'}"><td class="l">${r3esc(r3Label(r.amc, r.name))}</td><td class="l">${r3TypeTag(r.type)}</td><td class="up">${r3n(r.profit)}</td><td><b>${r.amount ? r3n(r.amount) : '—'}</b>${r.topUp ? `<div class="r3-note">incl. ${r3n(r.topUp)} beyond this fund's gain</div>` : ''}</td><td class="dn">${r.amount ? r3n(r.cgt) : '—'}</td><td>${r.amount ? r3n(r.net) : '—'}</td></tr>`).join('')}
-      <tr class="amc"><td class="l" colspan="3">Total</td><td>${r3n(p.total)}</td><td class="dn">${r3n(p.cgt)}</td><td class="up">${r3n(p.net)}</td></tr></tbody></table></div>
-    <div class="r3-head" style="margin-top:12px;margin-bottom:0"><div class="r3-note" style="max-width:640px">${R3.method === 'smart' ? 'Smart takes profit first from funds where the units sold carry the least taxable gain, so CGT now is lowest.' : 'Proportional takes from each fund in proportion to the profit it holds.'} If the funds' gains are less than the amount (because conversions already settled the CGT on earlier profit), the rest comes from money market and income funds; CGT shown is the AMC's FIFO estimate on the units sold. Funds in loss are skipped. Your capital stays untouched.</div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label class="r3-note" for="r3-reinvest">Reinvest into</label>
+    <div class="table-wrap"><table class="r3-table" style="min-width:640px"><thead><tr><th>Redeem from</th><th class="l">Type</th><th title="Gain since the units were bought or converted in — CGT is due on this">Untaxed gain</th><th title="Profit earned earlier in other funds, already taxed on conversion and now part of this fund's cost — no further CGT">Taxed profit inside</th><th>Suggested amount</th><th>Est. CGT</th><th>You receive</th></tr></thead><tbody>
+      ${rows.map(r => `<tr class="${r.amount ? '' : 'muted'}"><td class="l">${r3esc(r3Label(r.amc, r.name))}</td><td class="l">${r3TypeTag(r.type)}</td><td class="${r.loss ? 'dn' : 'up'}">${r.loss ? r3s(r.loss) : r3n(r.profit)}</td><td class="up">${r.taxed ? r3n(r.taxed) : '—'}</td><td><b>${r.amount ? r3n(r.amount) : '—'}</b>${r.topUp ? `<div class="r3-note">incl. ${r3n(r.topUp)} beyond this fund's gain</div>` : ''}</td><td class="dn">${r.amount ? r3n(r.cgt) : '—'}</td><td>${r.amount ? r3n(r.net) : '—'}</td></tr>`).join('')}
+      <tr class="amc"><td class="l" colspan="4">Total</td><td>${r3n(p.total)}</td><td class="dn">${r3n(p.cgt)}</td><td class="up">${r3n(p.net)}</td></tr></tbody></table></div>
+    <div class="r3-head" style="margin-top:12px;margin-bottom:0"><div class="r3-note" style="max-width:640px">${R3.method === 'smart' ? 'Smart picks the fewest funds with the lowest CGT: if one fund can pay the whole amount, it uses that fund. CGT applies only to the untaxed gain inside the units sold — taxed profit inside a fund is part of its cost and is not taxed again.' : 'Proportional spreads the amount over funds in proportion to their untaxed gain.'} Stock funds at a loss are not used. You never take more than your profit available, so your capital stays untouched.</div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label class="r3-note" for="r3-reinvest">After redeeming, the money</label>
         <select id="r3-reinvest" onchange="R3.reinvest=this.value" style="padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text)">
-          ${(() => { const from = new Set(rows.filter(r => r.amount > 0).map(r => r.amc)); const opts = [['', 'Nothing (take cash)'], ['binanceFund', 'Binance'], ['ublBank', 'UBL Bank'], ['cash', 'Cash']];
-            [['hblFund', 'HBL Funds', 'HBL'], ['ublFund', 'UBL Funds', 'UBL'], ['mcbFund', 'MCB Funds', 'MCB']].forEach(([v, l, a]) => { if (!from.has(a)) opts.push([v, l + ' (new investment)']); });
+          ${(() => { const from = new Set(rows.filter(r => r.amount > 0).map(r => r.amc)); const opts = [['', 'Simple redemption (money leaves)'], ['binanceFund', 'Redeem → put into Binance'], ['ublBank', 'Redeem → keep in UBL Bank'], ['cash', 'Redeem → keep as Cash']];
+            [['hblFund', 'HBL Funds', 'HBL'], ['ublFund', 'UBL Funds', 'UBL'], ['mcbFund', 'MCB Funds', 'MCB']].forEach(([v, l, a]) => { if (!from.has(a)) opts.push([v, 'Redeem → invest in ' + l]); });
             if (R3.reinvest && !opts.some(o => o[0] === R3.reinvest)) R3.reinvest = '';
             return opts; })().map(([v, l]) => `<option value="${v}" ${R3.reinvest === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <button type="button" class="r3-btn primary" ${p.total > 0 ? '' : 'disabled'} onclick='r3RecordPlan(${JSON.stringify(rows.filter(r => r.amount > 0).map(r => ({ amc: r.amc, name: r3TitleCase(r.name), amount: r.amount, net: r.net })))})'>Record these redemptions</button></div></div>`;
