@@ -351,7 +351,7 @@ tbody tr:last-child td { border: none; }
 .r3-table tr.fund:hover td { background: var(--blue-light); }
 .r3-table tr.muted td { color: var(--text3); }
 .r3-tag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
-.r3-tag.mm { background: #dbeafe; color: #1e40af; } .r3-tag.inc { background: #ccfbf1; color: #115e59; } .r3-tag.stk { background: #ede9fe; color: #5b21b6; } .r3-tag.oth { background: var(--surface2); color: var(--text2); }
+.r3-tag.mm { background: #dbeafe; color: #1e40af; } .r3-tag.inc { background: #ccfbf1; color: #115e59; } .r3-tag.stk { background: #ede9fe; color: #5b21b6; } .r3-tag.hyb { background: #fce7f3; color: #9d174d; } [data-theme="dark"] .r3-tag.hyb { background: #4a1530; color: #f9a8d4; } .r3-tag.oth { background: var(--surface2); color: var(--text2); }
 .r3-planner { border: 2px solid var(--blue); }
 .r3-amts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0; }
 .r3-amts button { min-height: 36px; padding: 0 14px; border-radius: 8px; font-size: 13px; cursor: pointer; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
@@ -493,7 +493,7 @@ tbody tr:last-child td { border: none; }
 
     <!-- FUNDS -->
     <div id="section-funds" class="section">
-      <div class="card r3-gap" id="r3-stock-card"><div class="r3-head"><div class="card-title" style="margin:0">Stock funds — capital invested and profit / loss</div><div class="r3-note">Purchases still held (FIFO) · valued at the latest NAV</div></div>
+      <div class="card r3-gap" id="r3-stock-card"><div class="r3-head"><div class="card-title" style="margin:0">Stock and hybrid funds — capital invested and profit / loss</div><div class="r3-note">Purchases still held (FIFO) · valued at the latest NAV</div></div>
         <div id="r3-stock"></div></div>
       <div class="card r3-gap"><div class="r3-head"><div class="card-title" style="margin:0">Funds</div><div class="r3-note" id="r3-funds-asof"></div></div>
         <div id="r3-funds"></div></div>
@@ -2499,11 +2499,12 @@ const LEDGER = (() => {
   function fundType(name, overrides) {
     const k = (name || '').toUpperCase();
     if (overrides && overrides[k]) return overrides[k];
+    if (/LIVESTOCK/.test(k)) return 'Income';                       // HBL Livestock Fund: income category (confirmed by Ali)
+    if (/ASSET ALLOCATION|MULTI ASSET|BALANCED|HYBRID/.test(k)) return 'Hybrid'; // about 30% equity, 70% income
     if (/GROWTH FUND - CLASS B|INVESTMENT FUND CLASS - B/.test(k)) return 'Stock';
-    if (/STOCK|EQUITY|ENERGY/.test(k)) return 'Stock';
+    if (/\bSTOCK\b|EQUITY|ENERGY/.test(k)) return 'Stock';
     if (/CASH|MONEY MARKET|LIQUIDITY|OPTIMIZER|DAILY DIVIDEND/.test(k)) return 'Money market';
     if (/INCOME|SAVINGS|SOVEREIGN|GOVERNMENT|SECURITIES/.test(k)) return 'Income';
-    if (/LIVESTOCK/.test(k)) return 'Other';
     return 'Other';
   }
 
@@ -2652,8 +2653,8 @@ const LEDGER = (() => {
   // Stock funds that are at a loss are never used (selling them would lock in the loss).
   function plan(funds, want, method) {
     const held = funds.filter(f => f.units > 0.0001 && f.value > 1);
-    const usable = held.filter(f => !(f.type === 'Stock' && f.unrealized < 0));
-    const typeRank = t => (t === 'Money market' ? 0 : t === 'Income' ? 1 : 2);
+    const usable = held.filter(f => !((f.type === 'Stock' || f.type === 'Hybrid') && f.unrealized < 0));
+    const typeRank = t => (t === 'Money market' ? 0 : t === 'Income' ? 1 : t === 'Hybrid' ? 2 : 3);
     const alloc = {};
     if (want > 0 && method === 'prop') {
       const g = usable.filter(f => f.unrealized > 1); const tot = g.reduce((s, f) => s + f.unrealized, 0);
@@ -2704,7 +2705,7 @@ const r3cls = v => v > 0.5 ? 'up' : v < -0.5 ? 'dn' : '';
 const r3esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const R3_FIELD = { HBL: 'hblFund', UBL: 'ublFund', MCB: 'mcbFund' };
 const R3_START = '2026-01-01'; // first record in the app; reconciliation looks at flows from here
-const R3_TYPE_CLASS = { 'Money market': 'mm', 'Income': 'inc', 'Stock': 'stk' };
+const R3_TYPE_CLASS = { 'Money market': 'mm', 'Income': 'inc', 'Stock': 'stk', 'Hybrid': 'hyb' };
 const r3Label = (amc, name) => { const n = r3TitleCase(name); return n.toUpperCase().startsWith(amc) || /^Alhamra/i.test(n) ? n : amc + ' · ' + n; };
 const r3TitleCase = s => /[a-z]/.test(s) ? s : s.toLowerCase().replace(/\b\w/g, c => c.toUpperCase()).replace(/\bUbl\b/g, 'UBL').replace(/\bMcb\b/g, 'MCB').replace(/\bHbl\b/g, 'HBL').replace(/Unit-b/g, 'Unit-B').replace(/Unit-a/g, 'Unit-A');
 
@@ -2933,7 +2934,7 @@ function r3Types(last) {
   if ((last.binanceFund || 0) > 0) t['Crypto (Binance)'] = last.binanceFund;
   t['Cash & bank'] = (last.ublBank || 0) + (last.cash || 0);
   const tot = Object.values(t).reduce((s, v) => s + v, 0) || 1; const mx = Math.max(...Object.values(t), 1);
-  const col = { 'Money market': '#2563eb', 'Income': '#0d9488', 'Stock': '#7c3aed', 'Crypto (Binance)': '#f59e0b', 'Cash & bank': '#64748b', 'Other': '#94a3b8' };
+  const col = { 'Money market': '#2563eb', 'Income': '#0d9488', 'Stock': '#7c3aed', 'Hybrid': '#db2777', 'Crypto (Binance)': '#f59e0b', 'Cash & bank': '#64748b', 'Other': '#94a3b8' };
   el.innerHTML = (r3Held().length ? '' : '<p class="r3-note" style="margin-bottom:10px">Fund types appear after statements are uploaded.</p>') + Object.entries(t).sort((a, b) => b[1] - a[1]).map(([k, v]) =>
     `<div style="margin-bottom:14px"><div style="display:flex;justify-content:space-between;font-size:13px"><span>${k}</span><span><b>${r3n(v)}</b> <span class="r3-note">· ${(v / tot * 100).toFixed(1)}%</span></span></div><div class="r3-bar"><div style="width:${(v / mx * 100).toFixed(1)}%;background:${col[k] || '#94a3b8'}"></div></div></div>`).join('') +
     '<p class="r3-note">Fund values from latest statements; Binance and cash from your records.</p>';
@@ -3020,7 +3021,7 @@ function r3OnCommitted(entry) {
 function r3RenderStock() {
   const el = document.getElementById('r3-stock'); if (!el) return;
   const card = document.getElementById('r3-stock-card');
-  const stock = R3.funds.filter(f => f.type === 'Stock');
+  const stock = R3.funds.filter(f => f.type === 'Stock' || f.type === 'Hybrid');
   if (!stock.length) { card.style.display = 'none'; return; } card.style.display = '';
   const held = stock.filter(f => f.units > 0.0001).sort((a, b) => b.value - a.value), closed = stock.filter(f => f.units <= 0.0001 && (f.sells || []).length);
   const sum = (arr, k) => arr.reduce((s, f) => s + (f[k] || 0), 0);
@@ -3031,22 +3032,22 @@ function r3RenderStock() {
   const navf = v => v == null ? '—' : (+v).toLocaleString('en-PK', { minimumFractionDigits: 4, maximumFractionDigits: 4 });
   const unitsf = v => (+v).toLocaleString('en-PK', { maximumFractionDigits: 4 });
   const src = s => ({ investment: 'Investment', conversion: 'Conversion in', dividend: 'Dividend re-invest', cgtRefund: 'CGT refund' }[s] || (s ? r3TitleCase(s) : 'Opening balance'));
-  let h = `<div class="r3-note" style="margin:2px 0 -4px;font-weight:600">Now — ${held.length} stock fund${held.length === 1 ? '' : 's'} held</div><div class="r3-kv">
-    <div>Total invested in stocks (cost)<b>${r3n(cost)}</b></div>
+  let h = `<div class="r3-note" style="margin:2px 0 -4px;font-weight:600">Now — ${held.length} stock and hybrid fund${held.length === 1 ? '' : 's'} held</div><div class="r3-kv">
+    <div>Total invested (cost)<b>${r3n(cost)}</b></div>
     <div>Current value<b>${r3n(val)}</b><span class="r3-note" style="font-weight:600">${r3sh(val, SH.total)} of your portfolio</span></div>
     <div>Profit / loss<b class="${r3cls(unr)}">${r3s(unr)}</b><span class="${r3cls(unr)}">${pct(unr, cost)}</span></div>
     <div>CGT if redeemed today<b class="dn">${r3n(held.reduce((t, f) => t + f.cgtIfRedeemed, 0))}</b></div></div>
-    <div class="r3-note" style="margin:8px 0 -4px;font-weight:600">Lifetime since 1 Jul 2025 — all stock funds, including closed</div><div class="r3-kv r3-kv5">
+    <div class="r3-note" style="margin:8px 0 -4px;font-weight:600">Lifetime since 1 Jul 2025 — all stock and hybrid funds, including closed</div><div class="r3-kv r3-kv5">
     <div>Total bought<b>${r3n(bought)}</b><span class="r3-note">same money counted each time it went in</span></div>
     <div>Total sold or converted out<b>${r3n(sold)}</b></div>
     <div>Profit / loss before CGT<b class="${r3cls(lifePL)}">${r3s(lifePL)}</b><span class="${r3cls(lifePL)}">${pct(lifePL, avgInv)} on average invested ${r3n(avgInv)}</span></div>
-    <div>CGT paid on stock funds<b class="dn">${r3n(cgt)}</b></div>
+    <div>CGT paid on these funds<b class="dn">${r3n(cgt)}</b></div>
     <div>Profit / loss after CGT<b class="${r3cls(lifePL - cgt)}">${r3s(lifePL - cgt)}</b><span class="${r3cls(lifePL - cgt)}">${pct(lifePL - cgt, avgInv)}</span></div></div>
-    ${cgt > Math.max(0, lifePL) ? `<p class="r3-note dn" style="margin:2px 0 0">CGT paid on stock funds is more than their total gain. CGT is charged on every gain and losses are not set off, so frequent switching in and out of stock funds has cost more tax than it earned.</p>` : ''}`;
+    ${cgt > Math.max(0, lifePL) ? `<p class="r3-note dn" style="margin:2px 0 0">CGT paid on these funds is more than their total gain. CGT is charged on every gain and losses are not set off, so frequent switching in and out of stock funds has cost more tax than it earned.</p>` : ''}`;
   held.forEach(f => {
     const be = f.units ? f.costHeld / f.units : 0; const pl = f.value - f.costHeld; const need = f.nav ? (be / f.nav - 1) * 100 : 0;
     const lots = (f.lots || []).filter(l => l.units > 0.0001);
-    h += `<div class="r3-amc-block" style="margin-top:12px"><div class="r3-head" style="margin:0"><b>${r3esc(r3TitleCase(f.name))} <span class="r3-note">· ${f.amc}</span></b>
+    h += `<div class="r3-amc-block" style="margin-top:12px"><div class="r3-head" style="margin:0"><b>${r3esc(r3TitleCase(f.name))} <span class="r3-note">· ${f.amc}</span></b> ${r3TypeTag(f.type)}
         <span class="r3-note" style="font-size:13px"><b style="color:var(--text)">${r3sh(f.value, SH.total)} of your portfolio</b> · ${r3sh(f.value, SH.amc[f.amc])} of ${f.amc} · profit / loss <b class="${r3cls(f.unrealized)}">${r3s(f.unrealized)} (${pct(f.unrealized, f.costHeld)})</b></span></div>
       <div class="r3-kv r3-kv6">
         <div>Amount invested (cost)<b>${r3n(f.costHeld)}</b></div><div>Units<b>${unitsf(f.units)}</b></div>
@@ -3062,7 +3063,7 @@ function r3RenderStock() {
         ${f.sells.map(x => `<tr><td class="l">${fmtDate(x.date)}</td><td class="l">${x.sub === 'conversion' ? 'Conversion out' : 'Redemption'}</td><td>${unitsf(x.units)}</td><td>${navf(x.nav)}</td><td>${r3n(x.gross)}</td><td>${r3n(x.cost)}</td><td class="${r3cls(x.gain)}">${r3s(Math.round(x.gain))} ${x.gain >= 0 ? '▲' : '▼'}</td><td class="dn">${x.cgt != null ? r3n(x.cgt) : (x.cgtEst ? '~' + r3n(x.cgtEst) : '0')}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
     </div>`;
   });
-  if (closed.length) h += `<details style="margin-top:12px"><summary class="r3-note" style="cursor:pointer">Closed stock funds (${closed.length}) — realised gain or loss</summary><div class="table-wrap"><table class="r3-table" style="min-width:620px"><thead><tr><th class="l">Fund</th><th class="l">AMC</th><th>Sales</th><th>Realised gain / loss</th><th>CGT paid</th></tr></thead><tbody>
+  if (closed.length) h += `<details style="margin-top:12px"><summary class="r3-note" style="cursor:pointer">Closed stock and hybrid funds (${closed.length}) — realised gain or loss</summary><div class="table-wrap"><table class="r3-table" style="min-width:620px"><thead><tr><th class="l">Fund</th><th class="l">AMC</th><th>Sales</th><th>Realised gain / loss</th><th>CGT paid</th></tr></thead><tbody>
     ${closed.map(f => { const g = (f.sells || []).reduce((t, x) => t + (x.gain || 0), 0); return `<tr><td class="l">${r3esc(r3TitleCase(f.name))}</td><td class="l">${f.amc}</td><td>${f.sells.length}</td><td class="${r3cls(g)}">${r3s(Math.round(g))}</td><td class="dn">${r3n(f.cgtPaid)}</td></tr>`; }).join('')}</tbody></table></div></details>`;
   h += `<p class="r3-note" style="margin-top:8px">Amount invested = what the units you still hold cost, as the AMC counts it (oldest units are sold first; money moved in by a conversion counts at the amount that arrived). Average NAV is your break-even: above it you are in profit.</p>`;
   el.innerHTML = h;
@@ -3101,7 +3102,7 @@ function r3OpenFund(key, keepScroll) {
     if (e.kind === 'cgt') cgt = r3n(e.amount);
     const io = e.kind === 'sell' ? 'Out' : e.kind === 'cgt' ? '' : 'In';
     return `<tr><td class="l">${fmtDate(e.date)}</td><td class="l">${io} ${lbl[e.sub] || e.sub}</td><td>${e.units ? e.units.toLocaleString('en-PK', { maximumFractionDigits: 4 }) : ''}</td><td>${e.nav ? e.nav.toFixed(4) : ''}</td><td>${e.kind === 'cgt' ? '' : r3n(e.amount)}</td><td>${gain}</td><td class="dn">${cgt}</td><td>${e.balance != null ? e.balance.toLocaleString('en-PK', { maximumFractionDigits: 4 }) : ''}</td></tr>`; }).join('');
-  const types = ['Money market', 'Income', 'Stock', 'Other'];
+  const types = ['Money market', 'Income', 'Hybrid', 'Stock', 'Other'];
   el.style.display = 'block';
   el.innerHTML = `<div class="r3-head"><div><div class="card-title" style="margin:0">${r3esc(r3Label(f.amc, f.name))}</div><div class="r3-note">${f.navDate ? 'Latest NAV ' + (f.nav || 0).toFixed(4) + ' on ' + fmtDate(f.navDate) : ''}</div></div>
       <div style="display:flex;gap:8px;align-items:center"><label class="r3-note" for="r3-type">Fund type</label><select id="r3-type" onchange="r3SetType('${r3esc(f.key)}','${r3esc(f.name)}',this.value)" style="padding:7px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text)">${types.map(t => `<option ${t === f.type ? 'selected' : ''}>${t}</option>`).join('')}</select>
@@ -3117,7 +3118,7 @@ function r3OpenFund(key, keepScroll) {
     <h3 style="font-size:14px;margin:14px 0 6px">All transactions since 1 Jul 2025</h3><div class="table-wrap" style="max-height:420px;overflow:auto"><table class="r3-table" style="min-width:760px"><thead><tr><th>Date</th><th class="l">Transaction</th><th>Units</th><th>NAV</th><th>Amount</th><th>Gain / loss</th><th>CGT</th><th>Unit balance</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   if (!keepScroll) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
-const r3IsStockName = n => /STOCK|EQUITY/i.test(n || '') && !/LIVESTOCK/i.test(n || '');
+const r3IsStockName = n => /\bSTOCK\b|EQUITY|ENERGY/i.test(n || '') && !/LIVESTOCK/i.test(n || '');
 // One-time repair: a fund named "Stock" or "Equity" that was set to another type by mistake goes back to Stock
 async function r3RepairStockTypes() {
   if (!db) return; let n = 0;
