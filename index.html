@@ -2744,9 +2744,12 @@ function r3Merged() {
   const earliest = {};
   R3.imports.forEach(im => { const f = (im.period || {}).from || '9'; if (!earliest[im.amc] || f < ((earliest[im.amc].period || {}).from || '9')) earliest[im.amc] = im; });
   Object.values(earliest).forEach(im => Object.entries(im.openings || {}).forEach(([k, o]) => { openings[k] = o; }));
+  // Latest closing per fund: newest NAV date; when two statements share a NAV date, the one that covers later
+  // transactions wins (e.g. a statement printed after a redemption, still priced at the previous day's NAV)
+  const rank = im => ((im.period || {}).to || '') + '|' + (im.importedAt || '');
   R3.imports.forEach(im => Object.entries(im.closings || {}).forEach(([k, c]) => {
-    const d = c.navDate || (im.period || {}).to || '';
-    if (!closings[k] || d > (closings[k].navDate || '')) closings[k] = { ...c, navDate: d };
+    const d = c.navDate || (im.period || {}).to || ''; const cur = closings[k];
+    if (!cur || d > (cur.navDate || '') || (d === (cur.navDate || '') && rank(im) > cur._rank)) closings[k] = { ...c, navDate: d, _rank: rank(im) };
   }));
   return { closings, openings };
 }
