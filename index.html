@@ -2734,7 +2734,7 @@ function r3InitData() {
   db.collection('stmt_imports').onSnapshot(s => { R3.imports = s.docs.map(d => ({ id: d.id, ...d.data() })); r3Recompute(); });
   db.collection('fund_meta').onSnapshot(s => { R3.meta = {}; s.docs.forEach(d => { R3.meta[d.id] = d.data(); }); r3Recompute();
     if (!R3.__typeFixed) { R3.__typeFixed = true; r3RepairStockTypes().catch(e => console.warn('type repair', e)); } });
-  db.collection('recon_log').onSnapshot(s => { R3.recon = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.at || '').localeCompare(a.at || '')); r3RenderStatements(); });
+  db.collection('recon_log').onSnapshot(s => { R3.recon = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (b.at || '').localeCompare(a.at || '')); R3.reconLoaded = true; r3RenderStatements(); try { r3RenderAlerts(); } catch (e) {} });
 }
 function r3Merged() {
   const closings = {}, openings = {};
@@ -3533,8 +3533,11 @@ const R3_DEST = { '': 'Money left the portfolio', ublBank: 'Kept in UBL Bank', c
 const R3_SRC = { '': 'Fresh money (new capital)', ublBank: 'From UBL Bank', cash: 'From Cash', binanceFund: 'From Binance' };
 function r3AutoSuggest(all) {
   const out = []; const ok = {}; const skipped = [];
+  if (!R3.reconLoaded) return { list: out, skipped }; // wait until your past decisions have loaded
   Object.entries(all).forEach(([amc, r]) => {
     if (r.readIssues.length || r.decided) return;
+    // only when the difference is too big to be normal profit — a matched AMC never gets suggestions
+    if (Math.abs(r.delta) <= Math.max(5000, Math.abs(r.target) * 0.005)) return;
     const floor = (R3.recon.filter(l => l.amc === amc && !l.undone).map(l => (l.at || '').slice(0, 10)).sort().pop()) || R3_START;
     const dd = new Set(r.dateDiff.map(x => x.st));
     const flows = r.stUn.filter(x => x.date >= floor && !dd.has(x));
