@@ -461,9 +461,16 @@ tbody tr:last-child td { border: none; }
           <div class="r3-chart" style="height:230px"><canvas id="r3-daily"></canvas></div>
           <div class="r3-note" id="r3-daily-sum" style="margin-top:8px"></div>
         </div>
+        <div style="display:flex;flex-direction:column;gap:16px;min-width:0">
         <div class="card">
           <div class="card-title">Allocation</div>
           <div class="r3-alloc"><div class="r3-chart" style="height:180px;width:180px"><canvas id="r3-donut"></canvas></div><div id="r3-alloc-legend" class="r3-legend"></div></div>
+        </div>
+        <div class="card" id="r3-equity-card">
+          <div class="card-title">Equity exposure</div>
+          <div class="r3-alloc"><div class="r3-chart" style="height:150px;width:150px;position:relative"><canvas id="r3-equity"></canvas><div id="r3-equity-mid" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none"></div></div><div id="r3-equity-legend" class="r3-legend"></div></div>
+          <div class="r3-note" id="r3-equity-note" style="margin-top:8px"></div>
+        </div>
         </div>
       </div>
 
@@ -2833,6 +2840,7 @@ function renderDashboard(sorted) {
   r3RenderBreakdown(last);
   r3DailyChart(daily, dkeys);
   r3Donut(last);
+  r3Equity(last);
   r3Growth(sorted, run);
   r3Types(last);
   r3Monthly(daily, dkeys);
@@ -2939,6 +2947,25 @@ function r3Donut(last) {
   r3Chart('r3-donut', { type: 'doughnut', data: { labels: items.map(i => i.n), datasets: [{ data: items.map(i => i.v), backgroundColor: items.map(i => i.c), borderWidth: 0 }] },
     options: { responsive: true, maintainAspectRatio: false, cutout: '66%', plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => ' ' + c.label + ': ' + r3n(c.raw) } } } } });
   document.getElementById('r3-alloc-legend').innerHTML = items.map(i => `<div><span class="r3-dot" style="background:${i.c}"></span><span style="flex:1">${i.n}</span><span>${r3n(i.v)}</span><b style="width:48px;text-align:right">${(i.v / tot * 100).toFixed(1)}%</b></div>`).join('') + `<div style="border-top:1px solid var(--border);padding-top:8px"><span style="flex:1;color:var(--text2)">Total</span><b>${r3n(last.total)}</b></div>`;
+}
+// Equity exposure: stock funds count in full; hybrid funds count 30% (their equity share, as agreed with Ali)
+const R3_HYBRID_EQ = 0.30;
+function r3Equity(last) {
+  const card = document.getElementById('r3-equity-card'); if (!card) return;
+  const held = r3Held(); if (!held.length) { card.style.display = 'none'; return; } card.style.display = '';
+  const stock = held.filter(f => f.type === 'Stock').reduce((s, f) => s + f.value, 0);
+  const hyb = held.filter(f => f.type === 'Hybrid').reduce((s, f) => s + f.value, 0);
+  const eq = stock + hyb * R3_HYBRID_EQ; const tot = last.total || 1; const other = Math.max(0, tot - eq);
+  const funds = held.reduce((s, f) => s + f.value, 0) || 1;
+  const pct = v => (v / tot * 100).toFixed(2) + '%';
+  r3Chart('r3-equity', { type: 'doughnut', data: { labels: ['Equity', 'Other'], datasets: [{ data: [eq, other], backgroundColor: ['#16a34a', '#94a3b8'], borderWidth: 0 }] },
+    options: { responsive: true, maintainAspectRatio: false, cutout: '68%', plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => ' ' + c.label + ': ' + r3n(c.raw) } } } } });
+  document.getElementById('r3-equity-mid').innerHTML = `<b style="font-size:20px">${pct(eq)}</b><span class="r3-note">Equity</span>`;
+  document.getElementById('r3-equity-legend').innerHTML =
+    `<div><span class="r3-dot" style="background:#16a34a"></span><span style="flex:1">Equity</span><span>${r3n(eq)}</span><b style="width:56px;text-align:right">${pct(eq)}</b></div>` +
+    `<div><span class="r3-dot" style="background:#94a3b8"></span><span style="flex:1">Other</span><span>${r3n(other)}</span><b style="width:56px;text-align:right">${pct(other)}</b></div>` +
+    `<div style="border-top:1px solid var(--border);padding-top:8px"><span style="flex:1;color:var(--text2)">Total portfolio</span><b>${r3n(tot)}</b></div>`;
+  document.getElementById('r3-equity-note').innerHTML = `Equity = stock funds ${r3n(stock)}${hyb > 0 ? ` + 30% of hybrid funds ${r3n(hyb * R3_HYBRID_EQ)} (of ${r3n(hyb)})` : ''}. Other = money market, income, Binance, bank and cash. Of your AMC funds only: <b>${(eq / funds * 100).toFixed(2)}%</b> equity.`;
 }
 function r3Growth(sorted, run) {
   const pts = {}; sorted.forEach(r => { if (r.date < '2026-05-01') return; pts[r.date.slice(0, 7)] = r; });
