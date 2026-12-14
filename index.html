@@ -2848,6 +2848,7 @@ function r3RenderAlerts(sorted) {
   const rc = r3ReconAll(sorted || sortedAsc());
   const critical = Object.entries(rc).filter(([, r]) => r.readIssues && r.readIssues.length).map(([amc]) => amc);
   R3.funds.forEach(f => { if (critical.includes(f.amc)) return; f.warnings.forEach(w => items.push(`${r3TitleCase(f.name)}: ${r3esc(w)}`)); });
+  const auto = r3AutoSuggest(rc).list; if (auto.length) items.unshift(`<b>${auto.length} new transaction${auto.length > 1 ? 's' : ''} on your statements to record</b> (investments / redemptions). Open <b>Statements</b> and press Record.`);
   Object.entries(rc).forEach(([amc, r]) => { if (r.pending.length) items.push(`${amc}: ${r.pending.length} entr${r.pending.length > 1 ? 'ies' : 'y'} not yet on the statement (${r.pending.map(p => r3s(p.amt) + ' on ' + fmtDate(p.date).slice(0, 6)).join(', ')}).`);
     if (Math.abs(r.delta) >= 1 && !r.decided) items.push(`${amc}: records differ from the statement by ${r3s(r.delta)}. Review in <b>Statements</b>.`); });
   const crit = critical.length ? `<div class="r3-alert r3-alert-crit"><div>⛔</div><div><b>Statement reading problem: ${critical.join(', ')}</b><br>The app's reading does not match the statement's own figures, so Accept is switched off for ${critical.join(', ')}. Your records and profit are unchanged. Open <b>Statements</b> for details.</div></div>` : '';
@@ -3247,12 +3248,13 @@ function r3AppFlows(sorted, amc) {
   const f = R3_FIELD[amc]; const out = [];
   for (let i = 1; i < sorted.length; i++) { const r = sorted[i], p = sorted[i - 1];
     if (!['New Investment', 'Redemption', 'Transfer/Rebalance'].includes(r.entryType) || r.date < R3_START || r.reconAdjust) continue;
-    const d = Math.round((r[f] || 0) - (p[f] || 0)); if (Math.abs(d) >= 1) out.push({ id: r.id, date: r.date, amt: d, type: r.entryType }); }
+    const d = Math.round((r[f] || 0) - (p[f] || 0)); if (Math.abs(d) >= 1) out.push({ id: r.id, date: r.date, amt: d, type: r.entryType, keys: (r.stmtKeys || []).filter(k => k.startsWith(amc + '|')) }); }
   return out;
 }
 function r3StmtFlows(amc) {
   return R3.events.filter(e => e.amc === amc && e.date >= R3_START && ((e.kind === 'buy' && (e.sub === 'investment' || e.sub === 'cgtRefund')) || (e.kind === 'sell' && e.sub === 'redemption')))
-    .map(e => ({ date: e.date, amt: e.kind === 'sell' ? -Math.round(e.net != null ? e.net : e.amount) : Math.round(e.amount), sub: e.sub, fund: e.fundName }));
+    .map(e => { const amt = e.kind === 'sell' ? -Math.round(e.net != null ? e.net : e.amount) : Math.round(e.amount);
+      return { date: e.date, amt, sub: e.sub, fund: e.fundName, key: [amc, e.fundName, e.date, e.sub, amt].join('|') }; });
 }
 function r3ReconAll(sorted) {
   const out = {}; if (!R3.funds.length || !sorted.length) return out; const last = sorted[sorted.length - 1]; const { closings } = r3Merged();
@@ -3270,7 +3272,9 @@ function r3ReconAll(sorted) {
     const navDate = fs.map(f => f.navDate).filter(Boolean).sort().pop() || '';
     const app = r3AppFlows(sorted, amc), st = r3StmtFlows(amc); const used = new Set(); const appUn = [];
     const dd = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5);
-    app.forEach(x => { const j = st.findIndex((y, k) => !used.has(k) && Math.abs(y.amt - x.amt) <= Math.max(2, Math.abs(x.amt) * 0.003) && dd(x.date, y.date) <= 7); if (j >= 0) used.add(j); else appUn.push(x); });
+    // entries recorded from a statement carry the statement transaction's key: match those exactly first
+    app.forEach(x => { if (!x.keys || !x.keys.length) return; x.linked = true; x.keys.forEach(k => { const j = st.findIndex((y, i) => !used.has(i) && y.key === k); if (j >= 0) used.add(j); }); });
+    app.forEach(x => { if (x.linked) return; const j = st.findIndex((y, k) => !used.has(k) && Math.abs(y.amt - x.amt) <= Math.max(2, Math.abs(x.amt) * 0.003) && dd(x.date, y.date) <= 7); if (j >= 0) used.add(j); else appUn.push(x); });
     // combine 2–3 entries on one side that add up to one entry on the other (same direction, within 7 days)
     const usedA = new Set(app.filter(x => !appUn.includes(x)).map(x => x.id + x.amt));
     const tol = v => Math.max(2, Math.abs(v) * 0.003);
@@ -3301,7 +3305,7 @@ function r3RenderStatements() {
     `<p class="r3-note" style="margin-top:8px">${R3.imports.length} statement${R3.imports.length === 1 ? '' : 's'} saved · ${R3.events.length} transactions</p>` : '<p class="r3-note">No statements saved yet.</p>';
   const rc = document.getElementById('r3-recon'); const sorted = typeof allRecords !== 'undefined' ? sortedAsc() : [];
   const all = r3ReconAll(sorted);
-  rc.innerHTML = Object.keys(all).length ? Object.entries(all).map(([amc, r]) => {
+  rc.innerHTML = (Object.keys(all).length ? r3AutoHtml(all) : '') + (Object.keys(all).length ? Object.entries(all).map(([amc, r]) => {
     const matched = Math.abs(r.delta) < 1 && !r.readIssues.length; const blocked = r.readIssues.length > 0;
     const li = (arr, f) => arr.length ? `<ul class="r3-list">${arr.slice(0, 12).map(f).join('')}${arr.length > 12 ? '<li>… ' + (arr.length - 12) + ' more</li>' : ''}</ul>` : '<p class="r3-note" style="margin-left:16px">None</p>';
     return `<div class="r3-amc-block"><div class="r3-head" style="margin:0"><b>${amc} Funds</b>${blocked ? '<span class="dn" style="font-weight:700">⚠ Statement reading problem</span>' : matched ? '<span class="r3-ok">✓ Matched</span>' : r.decided ? `<span class="r3-note">${r.decided.action === 'keep' ? 'You kept your figure' : 'Accepted'} on ${fmtDate(r.decided.at.slice(0, 10))}</span>` : '<span class="r3-warn">Difference to review</span>'}</div>
@@ -3317,7 +3321,7 @@ function r3RenderStatements() {
         <span>+ profit <b id="r3-prof-${amc}">${r3s(r.delta - r.defCap)}</b></span>
         <button type="button" class="r3-btn primary" onclick="r3Accept('${amc}')">Accept statement figure</button><button type="button" class="r3-btn" onclick="r3Keep('${amc}')">Keep my figure</button></div>
         <p class="r3-note" style="margin-top:6px">Suggested capital = statement money in/out not found in your records: ${r3s(r.sugCap)}. Change it if you know better. Accepting adds dated-today entries to your records; it can be undone below.</p>`}</div>`;
-  }).join('') : '<p class="r3-note">Upload statements to compare them with your records.</p>';
+  }).join('') : '<p class="r3-note">Upload statements to compare them with your records.</p>');
   // decisions log
   if (R3.recon.length) rc.innerHTML += `<h3 style="font-size:14px;margin:12px 0 6px">Decisions</h3>` + R3.recon.slice(0, 15).map(l => `<div class="r3-act"><b style="width:60px">${l.amc}</b><span class="t">${l.action === 'keep' ? 'Kept my figure' : 'Accepted statement: capital ' + r3s(l.capital) + ', profit ' + r3s(l.profit)}${l.undone ? ' · <i>undone</i>' : ''}</span><span class="d">${fmtDate((l.at || '').slice(0, 10))}</span>${!l.undone && l.action === 'accept' ? `<button type="button" class="r3-btn" onclick="r3Undo('${l.id}')">Undo</button>` : ''}</div>`).join('');
   // history since 1 Jul 2025
@@ -3518,6 +3522,97 @@ function r3ExportPagePDF() {
   clone.querySelectorAll('[id]').forEach(n => n.removeAttribute('id'));
   if (secName === 'statements') { const up = clone.querySelector('.card'); if (up && /Upload statements/.test(up.textContent)) up.remove(); }
   r3PrintWindow(title, `<div class="section active">${clone.innerHTML}</div>`);
+}
+
+// ---------------- record statement transactions automatically (suggest → you confirm) ----------------
+// Finds investments, redemptions and CGT refunds on your statements that are not in your records yet,
+// and records them exactly as the Add entry form would. Conversions within one AMC and dividends are never included.
+// Safety: an AMC is only suggested when, after recording, the remaining difference to the statement is small
+// (a normal profit difference) — so anything your records already include is never added twice.
+const R3_DEST = { '': 'Money left the portfolio', ublBank: 'Kept in UBL Bank', cash: 'Kept as Cash', binanceFund: 'Put into Binance' };
+const R3_SRC = { '': 'Fresh money (new capital)', ublBank: 'From UBL Bank', cash: 'From Cash', binanceFund: 'From Binance' };
+function r3AutoSuggest(all) {
+  const out = []; const ok = {}; const skipped = [];
+  Object.entries(all).forEach(([amc, r]) => {
+    if (r.readIssues.length || r.decided) return;
+    const floor = (R3.recon.filter(l => l.amc === amc && !l.undone).map(l => (l.at || '').slice(0, 10)).sort().pop()) || R3_START;
+    const dd = new Set(r.dateDiff.map(x => x.st));
+    const flows = r.stUn.filter(x => x.date >= floor && !dd.has(x));
+    if (!flows.length) return;
+    const sum = flows.reduce((s, x) => s + x.amt, 0); const tol = Math.max(5000, Math.abs(r.target) * 0.005);
+    if (Math.abs(r.delta - sum) <= tol) ok[amc] = flows; else skipped.push(amc);
+  });
+  const flat = []; Object.entries(ok).forEach(([amc, fl]) => fl.forEach(x => flat.push({ ...x, amc })));
+  const usedT = new Set();
+  // money moved between AMCs: a redemption in one and an investment of about the same amount in another, within 7 days
+  flat.filter(x => x.amt < 0).forEach(o => {
+    const i = flat.find(y => !usedT.has(y) && y.amt > 0 && y.sub === 'investment' && y.amc !== o.amc && Math.abs(y.amt + o.amt) <= Math.max(2, Math.abs(o.amt) * 0.005) && Math.abs(new Date(y.date) - new Date(o.date)) / 864e5 <= 7);
+    if (i) { usedT.add(o); usedT.add(i); out.push({ id: o.key + '>' + i.key, kind: 'transfer', date: i.date > o.date ? i.date : o.date, out: o, in: i }); }
+  });
+  flat.filter(x => !usedT.has(x)).forEach(x => out.push({ id: x.key, kind: x.amt < 0 ? 'redemption' : x.sub === 'cgtRefund' ? 'cgtRefund' : 'investment', date: x.date, f: x }));
+  out.sort((a, b) => a.date.localeCompare(b.date));
+  return { list: out, skipped };
+}
+function r3AutoHtml(all) {
+  const { list, skipped } = r3AutoSuggest(all); R3.autoList = list;
+  const skipNote = skipped.length ? `<p class="r3-note" style="margin-top:6px">${skipped.join(', ')}: statement transactions were not suggested because your records already seem to include them. Check the details below.</p>` : '';
+  if (!list.length) return skipNote;
+  const sel = (id, map) => `<select id="r3-auto-dest-${id}" style="padding:6px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text)">${Object.entries(map).map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>`;
+  const row = (s, i) => {
+    const d = fmtDate(s.date);
+    if (s.kind === 'transfer') return `<tr><td><input type="checkbox" id="r3-auto-ck-${i}" checked></td><td class="l">${d}</td><td class="l">Transfer between AMCs</td><td class="l">${r3esc(r3TitleCase(s.out.fund))} (${s.out.amc}) → ${r3esc(r3TitleCase(s.in.fund))} (${s.in.amc})</td><td>${r3n(s.in.amt)}</td><td class="l r3-note">Profit and capital unchanged</td></tr>`;
+    const f = s.f;
+    if (s.kind === 'redemption') return `<tr><td><input type="checkbox" id="r3-auto-ck-${i}" checked></td><td class="l">${d}</td><td class="l">Redemption</td><td class="l">${r3esc(r3TitleCase(f.fund))} (${f.amc})</td><td class="dn">${r3n(-f.amt)}</td><td class="l">${sel(i, R3_DEST)}</td></tr>`;
+    if (s.kind === 'cgtRefund') return `<tr><td><input type="checkbox" id="r3-auto-ck-${i}" checked></td><td class="l">${d}</td><td class="l">CGT refund</td><td class="l">${r3esc(r3TitleCase(f.fund))} (${f.amc})</td><td class="up">${r3n(f.amt)}</td><td class="l r3-note">Counted as capital</td></tr>`;
+    return `<tr><td><input type="checkbox" id="r3-auto-ck-${i}" checked></td><td class="l">${d}</td><td class="l">Investment</td><td class="l">${r3esc(r3TitleCase(f.fund))} (${f.amc})</td><td class="up">${r3n(f.amt)}</td><td class="l">${sel(i, R3_SRC)}</td></tr>`;
+  };
+  return `<div class="r3-amc-block" style="border-color:var(--accent,#3b82f6)"><div class="r3-head" style="margin:0"><b>New transactions on your statements</b><span class="r3-warn">${list.length} to record</span></div>
+    <p class="r3-note" style="margin:4px 0 8px">These are on your statements but not in your records. Check each one, choose where the money went or came from, then press Record. They are saved like normal entries (redemptions take profit first, then capital). You can still add entries by hand as before.</p>
+    <div class="table-wrap"><table class="r3-table" style="min-width:640px"><thead><tr><th></th><th class="l">Date</th><th class="l">Type</th><th class="l">Fund</th><th>Amount</th><th class="l">Money went / came from</th></tr></thead><tbody>${list.map(row).join('')}</tbody></table></div>
+    <div style="margin-top:8px"><button type="button" class="r3-btn primary" onclick="r3AutoRecord()">Record selected</button></div>${skipNote}</div>`;
+}
+// Save one entry exactly like the Add entry form (same fields, same profit-first rule for redemptions)
+async function r3SaveAuto(type, deltas, notes, keys, txDate) {
+  const last = getLastRecord(); if (!last) throw new Error('No previous entry to start from');
+  const v = { hblFund: last.hblFund || 0, ublFund: last.ublFund || 0, mcbFund: last.mcbFund || 0, binanceFund: last.binanceFund || 0, ublBank: last.ublBank || 0, cash: last.cash || 0 };
+  Object.entries(deltas).forEach(([k, d]) => { v[k] = Math.round(v[k] + d); });
+  const total = v.hblFund + v.ublFund + v.mcbFund + v.binanceFund + v.ublBank + v.cash; const change = total - (last.total || 0);
+  const sorted = sortedAsc(); const run = computeRunning(sorted);
+  let cumC = (run[last.id] || {}).capital ?? last.cumCapital, cumP = profitPoolOf(sorted);
+  let fromProfit = 0, fromCapital = 0;
+  if (type === 'Redemption') { const amt = Math.abs(change); fromProfit = Math.min(amt, Math.max(0, cumP)); fromCapital = amt - fromProfit; cumP -= fromProfit; cumC -= fromCapital; }
+  if (type === 'New Investment') cumC += Math.abs(change);
+  const names = { hblFund: 'HBL Fund', ublFund: 'UBL Fund', mcbFund: 'MCB Fund', binanceFund: 'Binance', ublBank: 'UBL Bank', cash: 'Cash' };
+  const date = txDate > last.date ? txDate : last.date;
+  const entry = { date, entryType: type, ...v, hblCGT: 0, ublCGT: 0, mcbCGT: 0, totalCGT: 0, total, change, netChange: change, amountInOut: change,
+    fromProfit, fromCapital, cumCapital: Math.round(cumC), cumProfit: Math.round(cumP), profitTracking: date >= '2026-05-14', notes,
+    rowNum: Date.now(), transferDetails: type === 'Transfer/Rebalance' ? Object.entries(deltas).filter(([, d]) => Math.round(d)).map(([k, d]) => `${names[k]}: ${d > 0 ? '+' : '−'}PKR ${Math.abs(Math.round(d)).toLocaleString('en-PK')}`).join(' | ') : null,
+    stmtKeys: keys, fromStatement: true };
+  const ref = await db.collection('records').add(entry); allRecords.push({ ...entry, id: ref.id });
+  await new Promise(r => setTimeout(r, 5)); return ref.id;
+}
+async function r3AutoRecord() {
+  const list = R3.autoList || []; if (!db || !list.length) return;
+  const picked = list.map((s, i) => ({ s, i })).filter(({ i }) => { const c = document.getElementById('r3-auto-ck-' + i); return c && c.checked; });
+  if (!picked.length) { showToast('Nothing selected'); return; }
+  const plan = picked.map(({ s, i }) => { const d = document.getElementById('r3-auto-dest-' + i); return { s, dest: d ? d.value : '' }; });
+  const lines = plan.map(({ s, dest }) => s.kind === 'transfer' ? `• Transfer ${s.out.amc} → ${s.in.amc}: ${r3n(s.in.amt)}` : s.kind === 'redemption' ? `• Redemption ${s.f.amc} ${r3n(-s.f.amt)} — ${R3_DEST[dest]}` : s.kind === 'cgtRefund' ? `• CGT refund ${s.f.amc} ${r3n(s.f.amt)} — capital` : `• Investment ${s.f.amc} ${r3n(s.f.amt)} — ${R3_SRC[dest]}`);
+  if (!confirm('Record these in your records?\n\n' + lines.join('\n'))) return;
+  try {
+    for (const { s, dest } of plan) {
+      const stTxt = ' (statement ' + fmtDate(s.date) + ')';
+      if (s.kind === 'transfer') { await r3SaveAuto('Transfer/Rebalance', { [R3_FIELD[s.out.amc]]: s.out.amt, [R3_FIELD[s.in.amc]]: s.in.amt }, `From statement: ${r3TitleCase(s.out.fund)} → ${r3TitleCase(s.in.fund)}` + stTxt, [s.out.key, s.in.key], s.date); continue; }
+      const f = s.f, fld = R3_FIELD[f.amc];
+      if (s.kind === 'redemption') {
+        await r3SaveAuto('Redemption', { [fld]: f.amt }, `From statement: redemption ${r3TitleCase(f.fund)}` + stTxt, [f.key], s.date);
+        if (dest) await r3SaveAuto('New Investment', { [dest]: -f.amt }, `Redeemed money from ${r3TitleCase(f.fund)} — ${R3_DEST[dest]}`, [], s.date);
+      } else if (s.kind === 'cgtRefund') await r3SaveAuto('New Investment', { [fld]: f.amt }, `From statement: CGT refund ${r3TitleCase(f.fund)} (capital)` + stTxt, [f.key], s.date);
+      else if (dest) await r3SaveAuto('Transfer/Rebalance', { [fld]: f.amt, [dest]: -f.amt }, `From statement: investment ${r3TitleCase(f.fund)} — ${R3_SRC[dest]}` + stTxt, [f.key], s.date);
+      else await r3SaveAuto('New Investment', { [fld]: f.amt }, `From statement: investment ${r3TitleCase(f.fund)}` + stTxt, [f.key], s.date);
+    }
+    showToast('✅ Recorded ' + plan.length + ' statement transaction' + (plan.length > 1 ? 's' : ''), 4000);
+    if (typeof renderAll === 'function') renderAll(); r3RenderStatements();
+  } catch (e) { showToast('❌ ' + e.message, 5000); }
 }
 
 if (typeof pdfjsLib !== 'undefined') pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
